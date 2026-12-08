@@ -29,7 +29,59 @@ public partial class MainWindow
         using var resp = await NvidiaHttp.GetAsync($"{api}/{path}");
         resp.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        return doc.RootElement.Clone();
+        var root = doc.RootElement.Clone();
+        CommunityRecordDigests(root);
+        return root;
+    }
+
+    /// <summary>
+    /// Download link -> SHA-256 (hex) of every release asset the GitHub API has listed in this run, from the asset's
+    /// "digest" field ("sha256:..."). GitHub computes it from the uploaded file. Install checks the downloaded zip against it.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> CommunityDigests = new(StringComparer.Ordinal);
+
+    /// <summary>Records the digests of the assets of one release or of a list of releases.</summary>
+    private static void CommunityRecordDigests(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var release in root.EnumerateArray()) CommunityRecordDigests(release);
+            return;
+        }
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            if (asset.ValueKind != JsonValueKind.Object) continue;
+            var url = JsonText(asset, "browser_download_url");
+            var digest = JsonText(asset, "digest");
+            if (url.Length == 0 || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) continue;
+            var hex = digest[7..];
+            if (hex.Length == 64 && hex.All(Uri.IsHexDigit)) CommunityDigests[url] = hex;
+        }
+    }
+
+    /// <summary>
+    /// Checks a downloaded zip against the SHA-256 GitHub lists for it, before anything is extracted.
+    /// A mismatch (a damaged or replaced download) stops the install. An asset without a digest (GitHub only lists
+    /// them for files uploaded since mid-2025) is installed as before, with a note in the log.
+    /// </summary>
+    private async Task CommunityCheckDigestAsync(string url, string zipPath)
+    {
+        if (!CommunityDigests.TryGetValue(url, out var expected))
+        {
+            CnfLog($"GitHub lists no SHA-256 for {CommunityFileName(url)}, so the download was not checked.");
+            return;
+        }
+        string actual;
+        await using (var fs = File.OpenRead(zipPath))
+            actual = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(fs));
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            CnfLog($"{CommunityFileName(url)}: SHA-256 {actual.ToLowerInvariant()}, but GitHub lists {expected.ToLowerInvariant()}.");
+            throw new InvalidDataException("the download does not match the SHA-256 that GitHub lists for it (see the log). Nothing was extracted.");
+        }
+        CnfLog($"{CommunityFileName(url)}: SHA-256 matches GitHub ({actual.ToLowerInvariant()}).");
     }
 
     /// <summary>Prefer the explicit Windows NVIDIA name. Only a manual AMD selection may use a Radeon build.</summary>

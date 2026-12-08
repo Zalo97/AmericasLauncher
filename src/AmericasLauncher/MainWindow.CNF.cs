@@ -730,6 +730,7 @@ public partial class MainWindow
                 await using var fs = File.Create(zipPath);
                 await resp.Content.CopyToAsync(fs);
             }
+            if (CnfIsCommunity) await CommunityCheckDigestAsync(url, zipPath);
             Directory.CreateDirectory(dir);
             var root = Path.GetFullPath(dir) + Path.DirectorySeparatorChar;
             if (CnfIsCommunity) CnfExtractUpdate(zipPath, dir);
